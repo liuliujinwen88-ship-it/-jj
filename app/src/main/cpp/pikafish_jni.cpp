@@ -17,6 +17,12 @@ jobject g_callback = nullptr;
 std::unique_ptr<Stockfish::Engine> g_engine;
 std::atomic<bool> g_searching{false};
 
+void setEngineOption(const char* name, const std::string& value) {
+    if (!g_engine) return;
+    std::istringstream stream(std::string("name ") + name + " value " + value);
+    g_engine->get_options().setoption(stream);
+}
+
 void attachCallback(const char* line) {
     if (!g_vm || !g_callback) return;
     JNIEnv* env = nullptr;
@@ -46,9 +52,9 @@ Java_com_jjchess_assistant_engine_PikafishNative_nativeInitialize(
     }
     g_callback = env->NewGlobalRef(callback);
     g_engine = std::make_unique<Stockfish::Engine>();
-    g_engine->get_options()["MultiPV"] = "3";
-    g_engine->get_options()["Threads"] = "1";
-    g_engine->get_options()["Hash"] = "16";
+    setEngineOption("MultiPV", "3");
+    setEngineOption("Threads", "1");
+    setEngineOption("Hash", "16");
     if (networkPath) {
         const char* utf = env->GetStringUTFChars(networkPath, nullptr);
         g_engine->load_network(std::filesystem::path(utf));
@@ -90,10 +96,10 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_jjchess_assistant_engine_PikafishNative_nativeSetOptions(
     JNIEnv* env, jobject, jint multipv, jint threads, jint hashMb, jboolean uciShowWdl) {
     if (!g_engine) return;
-    g_engine->get_options()["MultiPV"] = std::to_string(multipv);
-    g_engine->get_options()["Threads"] = std::to_string(threads);
-    g_engine->get_options()["Hash"] = std::to_string(hashMb);
-    g_engine->get_options()["UCI_ShowWDL"] = uciShowWdl ? "true" : "false";
+    setEngineOption("MultiPV", std::to_string(multipv));
+    setEngineOption("Threads", std::to_string(threads));
+    setEngineOption("Hash", std::to_string(hashMb));
+    setEngineOption("UCI_ShowWDL", uciShowWdl ? "true" : "false");
 }
 
 extern "C" JNIEXPORT void JNICALL

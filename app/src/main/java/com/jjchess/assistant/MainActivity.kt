@@ -254,7 +254,7 @@ class MainActivity : Activity() {
             val match = Regex("""^(\d+)""").find(it)
             match?.groupValues?.get(1)?.toIntOrNull() ?: 99
         }
-        findViewWithTag<TextView>(CANDIDATE_TAG)?.text =
+        window.decorView.findViewWithTag<TextView>(CANDIDATE_TAG)?.text =
             "候选着法：\n" + sorted.take(3).joinToString("\n")
         OverlayService.update(
             "搜索中 · 深度 ${candidate.depth} · 节点 ${candidate.nodes} · NPS ${candidate.nps}",
