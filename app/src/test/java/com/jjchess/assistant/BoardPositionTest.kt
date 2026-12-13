@@ -143,14 +143,14 @@ class BoardPositionTest {
         val position = kingsWithScreen()
         val before = position.toFen()
 
-        assertEquals(MoveResult.ILLEGAL, position.movePiece(5, 4, 4, 4))
+        assertEquals(MoveResult.ILLEGAL, position.movePiece(4, 4, 4, 5))
         assertEquals(before, position.toFen())
     }
 
     private fun kingsWithScreen() = BoardPosition().apply {
         place(0, 4, 'k')
         place(9, 4, 'K')
-        place(5, 4, 'P')
+        place(4, 4, 'P')
         setRedToMove(true)
     }
 }
