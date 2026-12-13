@@ -14,7 +14,7 @@ class PikafishNative(private val callback: EngineCallback) {
     fun initialize(networkPath: String?): Boolean =
         nativeInitialize(callback, networkPath)
 
-    fun setPosition(fen: String) = nativeSetPosition(fen)
+    fun setPosition(fen: String): String? = nativeSetPosition(fen)
     fun setOptions(
         multiPv: Int = 3,
         threads: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 8),
@@ -30,7 +30,7 @@ class PikafishNative(private val callback: EngineCallback) {
     fun shutdown() = nativeShutdown()
 
     private external fun nativeInitialize(callback: EngineCallback, networkPath: String?): Boolean
-    private external fun nativeSetPosition(fen: String)
+    private external fun nativeSetPosition(fen: String): String?
     private external fun nativeSetOptions(multiPv: Int, threads: Int, hashMb: Int, showWdl: Boolean)
     private external fun nativeStartSearch(moveTimeMs: Int, depth: Int)
     private external fun nativeStop()

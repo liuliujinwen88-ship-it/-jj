@@ -82,14 +82,16 @@ Java_com_jjchess_assistant_engine_PikafishNative_nativeInitialize(
     return JNI_TRUE;
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jstring JNICALL
 Java_com_jjchess_assistant_engine_PikafishNative_nativeSetPosition(
     JNIEnv* env, jobject, jstring fen) {
-    if (!g_engine) return;
+    if (!g_engine) return env->NewStringUTF("Engine is not initialized");
     const char* utf = env->GetStringUTFChars(fen, nullptr);
+    if (!utf) return env->NewStringUTF("Could not read position FEN");
     g_engine->wait_for_search_finished();
-    g_engine->set_position(utf, {});
+    const auto error = g_engine->set_position(utf, {});
     env->ReleaseStringUTFChars(fen, utf);
+    return error.has_value() ? env->NewStringUTF(error->what()) : nullptr;
 }
 
 extern "C" JNIEXPORT void JNICALL

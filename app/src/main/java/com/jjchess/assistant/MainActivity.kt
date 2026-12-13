@@ -48,6 +48,7 @@ class MainActivity : Activity() {
     private lateinit var screenshotPreview: ImageView
     private lateinit var moveTimeInput: EditText
     private lateinit var searchDepthInput: EditText
+    private lateinit var engineStatusText: TextView
     private lateinit var cloudEndpointInput: EditText
     private lateinit var cloudCatalogInput: EditText
     private lateinit var cloudTokenInput: EditText
@@ -81,6 +82,7 @@ class MainActivity : Activity() {
             enabled = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(SOUND_ENABLED_KEY, true)
         }
         gameLibrary = GameLibrary(this)
+        position.setInitialPosition()
         setContentView(buildContent())
         refreshFen()
         ScreenCaptureService.frameListener = { bitmap ->
@@ -256,6 +258,10 @@ class MainActivity : Activity() {
         content.addView(button("下载 NNUE 并启动引擎").apply {
             setOnClickListener { initializeEngine() }
         }, matchWrap())
+        engineStatusText = label("引擎状态：尚未启动", 13f, false).apply {
+            tag = ENGINE_STATUS_TAG
+        }
+        content.addView(engineStatusText, matchWrap())
         content.addView(button("开始分析当前局面").apply {
             setOnClickListener { startAnalysis() }
         }, matchWrap())
@@ -487,6 +493,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "引擎初始化正在进行。", Toast.LENGTH_SHORT).show()
             return
         }
+        engineStatusText.text = "引擎状态：正在初始化 NNUE…"
         Toast.makeText(this, "正在准备 Pikafish NNUE 网络，可能需要数分钟。", Toast.LENGTH_LONG).show()
         executor.execute {
             try {
@@ -495,6 +502,16 @@ class MainActivity : Activity() {
                     runOnUiThread { handleEngineLine(line) }
                 }
                 val ready = engine.initialize(network.absolutePath)
+                if (!ready) {
+                    engine.shutdown()
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            engineStatusText.text = "引擎状态：初始化失败"
+                            Toast.makeText(this, "Pikafish 初始化失败。", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    return@execute
+                }
                 engine.setOptions(threads = engineThreads)
                 if (isFinishing || isDestroyed) {
                     engine.shutdown()
@@ -502,11 +519,15 @@ class MainActivity : Activity() {
                 }
                 pikafish = engine
                 runOnUiThread {
-                    Toast.makeText(this, if (ready) "Pikafish 和 NNUE 已启动" else "Pikafish 初始化失败", Toast.LENGTH_LONG).show()
+                    engineStatusText.text = "引擎状态：Pikafish 和 NNUE 已就绪"
+                    Toast.makeText(this, "Pikafish 和 NNUE 已启动", Toast.LENGTH_LONG).show()
                 }
             } catch (error: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this, "NNUE 下载失败：${error.message}", Toast.LENGTH_LONG).show()
+                    if (!isFinishing && !isDestroyed) {
+                        engineStatusText.text = "引擎状态：初始化失败"
+                        Toast.makeText(this, "Pikafish 初始化失败：${error.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
             } finally {
                 engineInitializing.set(false)
@@ -527,9 +548,15 @@ class MainActivity : Activity() {
             return
         }
         candidateLines.clear()
-        engine.setPosition(position.toFen())
+        val positionError = engine.setPosition(position.toFen())
+        if (positionError != null) {
+            engineStatusText.text = "引擎状态：当前局面不受支持"
+            Toast.makeText(this, "引擎无法分析当前局面：$positionError", Toast.LENGTH_LONG).show()
+            return
+        }
         engine.setOptions(threads = engineThreads)
         engine.startSearch(moveTime, depth)
+        engineStatusText.text = "引擎状态：正在分析"
         Toast.makeText(this, "开始 MultiPV=3 分析", Toast.LENGTH_SHORT).show()
     }
 
@@ -537,6 +564,7 @@ class MainActivity : Activity() {
         if (isFinishing || isDestroyed) return
         val bestMove = EngineLineParser.parseBestmove(line)
         if (bestMove != null) {
+            engineStatusText.text = "引擎状态：分析完成（最佳着法 $bestMove）"
             val rect = boardRect
             if (ScreenCaptureService.isCapturing && rect != null && frameWidth > 0 && frameHeight > 0) {
                 JjAccessibilityService.instance?.performUciMove(bestMove, rect, frameWidth, frameHeight)
@@ -548,6 +576,7 @@ class MainActivity : Activity() {
             return
         }
         val candidate = EngineLineParser.parse(line) ?: return
+        engineStatusText.text = "引擎状态：搜索深度 ${candidate.depth}"
         candidateLines[candidate.multipv] =
             "${candidate.multipv}. ${candidate.score} · 深度 ${candidate.depth} · ${candidate.pv}"
         val sorted = candidateLines.toSortedMap().values.toList()
@@ -667,5 +696,6 @@ class MainActivity : Activity() {
         private const val REQUEST_MEDIA_PROJECTION = 42
         private const val REQUEST_NOTIFICATION = 43
         private const val CANDIDATE_TAG = "candidate_lines"
+        private const val ENGINE_STATUS_TAG = "engine_status"
     }
 }
