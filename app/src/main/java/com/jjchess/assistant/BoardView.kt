@@ -13,6 +13,7 @@ class BoardView(context: Context, private val position: BoardPosition) : View(co
             invalidate()
         }
     var onPositionChanged: (() -> Unit)? = null
+    var onSquareEdited: ((captured: Boolean) -> Unit)? = null
 
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xff60452f.toInt()
@@ -76,8 +77,13 @@ class BoardView(context: Context, private val position: BoardPosition) : View(co
             val centerX = left + file * cell
             val centerY = top + rank * cell
             if (kotlin.math.abs(event.x - centerX) < cell / 2 && kotlin.math.abs(event.y - centerY) < cell / 2) {
-                position.place(rank, file, if (position.pieceAt(rank, file) == selectedPiece) BoardPosition.EMPTY else selectedPiece)
+                val currentPiece = position.pieceAt(rank, file)
+                val nextPiece = if (currentPiece == selectedPiece) BoardPosition.EMPTY else selectedPiece
+                position.place(rank, file, nextPiece)
                 invalidate()
+                if (nextPiece != BoardPosition.EMPTY) {
+                    onSquareEdited?.invoke(currentPiece != BoardPosition.EMPTY)
+                }
                 onPositionChanged?.invoke()
             }
         }
