@@ -2,7 +2,7 @@ package com.jjchess.assistant
 
 /** Xiangqi board: 10 ranks by 9 files. Piece letters follow the common Xiangqi FEN convention. */
 class BoardPosition {
-    private val squares = Array(RANKS) { CharArray(FILES) }
+    private val squares = Array(RANKS) { CharArray(FILES) { EMPTY } }
 
     var redToMove: Boolean = true
         private set
