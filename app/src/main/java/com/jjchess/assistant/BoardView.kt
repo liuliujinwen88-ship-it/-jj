@@ -7,6 +7,12 @@ import android.view.MotionEvent
 import android.view.View
 
 class BoardView(context: Context, private val position: BoardPosition) : View(context) {
+    var playMode = true
+        set(value) {
+            field = value
+            selectedSquare = null
+            invalidate()
+        }
     var selectedPiece: Char = 'P'
         set(value) {
             field = value
@@ -14,6 +20,8 @@ class BoardView(context: Context, private val position: BoardPosition) : View(co
         }
     var onPositionChanged: (() -> Unit)? = null
     var onSquareEdited: ((captured: Boolean) -> Unit)? = null
+    var onIllegalMove: (() -> Unit)? = null
+    private var selectedSquare: Pair<Int, Int>? = null
 
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xff60452f.toInt()
@@ -27,6 +35,11 @@ class BoardView(context: Context, private val position: BoardPosition) : View(co
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xff26764a.toInt()
+        strokeWidth = dp(3f)
+        style = Paint.Style.STROKE
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -59,6 +72,9 @@ class BoardView(context: Context, private val position: BoardPosition) : View(co
                 if (piece == BoardPosition.EMPTY) continue
                 val x = left + file * cell
                 val y = top + rank * cell
+                if (selectedSquare == rank to file) {
+                    canvas.drawCircle(x, y, cell * 0.46f, selectionPaint)
+                }
                 canvas.drawCircle(x, y, cell * 0.39f, piecePaint)
                 textPaint.color = if (piece.isUpperCase()) 0xffb52c25.toInt() else 0xff252525.toInt()
                 canvas.drawText(pieceLabel(piece), x, y - (textPaint.ascent() + textPaint.descent()) / 2f, textPaint)
@@ -77,18 +93,64 @@ class BoardView(context: Context, private val position: BoardPosition) : View(co
             val centerX = left + file * cell
             val centerY = top + rank * cell
             if (kotlin.math.abs(event.x - centerX) < cell / 2 && kotlin.math.abs(event.y - centerY) < cell / 2) {
-                val currentPiece = position.pieceAt(rank, file)
-                val nextPiece = if (currentPiece == selectedPiece) BoardPosition.EMPTY else selectedPiece
-                position.place(rank, file, nextPiece)
-                invalidate()
-                if (nextPiece != BoardPosition.EMPTY) {
-                    onSquareEdited?.invoke(currentPiece != BoardPosition.EMPTY)
+                if (playMode) {
+                    handleMoveTap(rank, file)
+                } else {
+                    handleEditTap(rank, file)
                 }
-                onPositionChanged?.invoke()
             }
         }
         return true
     }
+
+    private fun handleEditTap(rank: Int, file: Int) {
+        val currentPiece = position.pieceAt(rank, file)
+        val nextPiece = if (currentPiece == selectedPiece) BoardPosition.EMPTY else selectedPiece
+        position.place(rank, file, nextPiece)
+        invalidate()
+        if (nextPiece != BoardPosition.EMPTY) {
+            onSquareEdited?.invoke(currentPiece != BoardPosition.EMPTY)
+        }
+        onPositionChanged?.invoke()
+    }
+
+    private fun handleMoveTap(rank: Int, file: Int) {
+        val piece = position.pieceAt(rank, file)
+        if (selectedSquare == null) {
+            if (piece != BoardPosition.EMPTY && belongsToSideToMove(piece)) {
+                selectedSquare = rank to file
+                invalidate()
+            }
+            return
+        }
+
+        val (fromRank, fromFile) = selectedSquare!!
+        if (fromRank == rank && fromFile == file) {
+            selectedSquare = null
+            invalidate()
+            return
+        }
+        if (piece != BoardPosition.EMPTY && belongsToSideToMove(piece)) {
+            selectedSquare = rank to file
+            invalidate()
+            return
+        }
+
+        when (position.movePiece(fromRank, fromFile, rank, file)) {
+            MoveResult.ILLEGAL -> onIllegalMove?.invoke()
+            MoveResult.MOVED, MoveResult.CAPTURED -> {
+                val captured = position.pieceAt(rank, file) != BoardPosition.EMPTY &&
+                    piece != BoardPosition.EMPTY
+                selectedSquare = null
+                invalidate()
+                onSquareEdited?.invoke(captured)
+                onPositionChanged?.invoke()
+            }
+        }
+    }
+
+    private fun belongsToSideToMove(piece: Char): Boolean =
+        piece != BoardPosition.EMPTY && piece.isUpperCase() == position.redToMove
 
     private fun drawPalace(canvas: Canvas, left: Float, top: Float, cell: Float, firstRank: Int) {
         canvas.drawLine(left + 3 * cell, top + firstRank * cell, left + 5 * cell, top + (firstRank + 2) * cell, linePaint)

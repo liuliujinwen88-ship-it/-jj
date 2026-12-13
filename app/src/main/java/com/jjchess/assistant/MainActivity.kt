@@ -166,7 +166,15 @@ class MainActivity : Activity() {
             selectedPiece = this@MainActivity.selectedPiece
             onPositionChanged = ::refreshFen
             onSquareEdited = soundPlayer::play
+            onIllegalMove = {
+                Toast.makeText(this@MainActivity, "此着不合法，请重新选择棋子或落点。", Toast.LENGTH_SHORT).show()
+            }
         }
+        content.addView(Switch(this).apply {
+            text = "走棋模式（先选棋子，再点目标格）"
+            isChecked = true
+            setOnCheckedChangeListener { _, checked -> board.playMode = checked }
+        }, matchWrap())
         content.addView(board, LinearLayout.LayoutParams(-1, dp(350)))
         content.addView(button("载入标准开局").apply {
             setOnClickListener {
@@ -175,7 +183,7 @@ class MainActivity : Activity() {
                 refreshFen()
             }
         }, matchWrap())
-        content.addView(label("点选棋盘放置/移除所选棋子", 13f, false))
+        content.addView(label("走棋模式会校验轮到方、棋子走法和将帅安全；关闭走棋模式可摆棋校正。", 13f, false))
         content.addView(buildPiecePalette())
         content.addView(buildTurnControls())
         content.addView(label("当前 FEN", 15f, true))
