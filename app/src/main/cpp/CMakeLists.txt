@@ -25,8 +25,7 @@ target_include_directories(pikafish_native PRIVATE
 target_compile_options(pikafish_native PRIVATE
     -O3
     -DIS_64BIT
-    -DUSE_NEON
-    -DUSE_NEON_DOTPROD
+    -DUSE_NEON=8
     -pthread
 )
 
