@@ -31,6 +31,7 @@ import com.jjchess.assistant.automation.JjAccessibilityService
 import android.graphics.Rect
 import android.graphics.BitmapFactory
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import android.text.InputType
 
@@ -67,13 +68,18 @@ class MainActivity : Activity() {
             if (!recognitionRunning.compareAndSet(false, true)) {
                 bitmap.recycle()
             } else {
-                recognitionExecutor.execute {
-                    try {
-                        applyRecognition(bitmap)
-                    } finally {
-                        bitmap.recycle()
-                        recognitionRunning.set(false)
+                try {
+                    recognitionExecutor.execute {
+                        try {
+                            applyRecognition(bitmap)
+                        } finally {
+                            bitmap.recycle()
+                            recognitionRunning.set(false)
+                        }
                     }
+                } catch (_: RejectedExecutionException) {
+                    bitmap.recycle()
+                    recognitionRunning.set(false)
                 }
             }
         }
@@ -363,18 +369,18 @@ class MainActivity : Activity() {
                     bitmap.recycle()
                 }
             }
-
-            @Deprecated("Use the system permission dialog result to continue screen-capture setup.")
-            override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-                super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-                if (requestCode != REQUEST_NOTIFICATION) return
-                if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                    startActivityForResult(projectionManager.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
-                } else {
-                    Toast.makeText(this, "需要通知权限以显示屏幕捕获前台服务状态。", Toast.LENGTH_LONG).show()
-                }
-            }
             Toast.makeText(this, "截图正在本地识别，结果可手动校正。", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Deprecated("Use the system permission dialog result to continue screen-capture setup.")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_NOTIFICATION) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            startActivityForResult(projectionManager.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
+        } else {
+            Toast.makeText(this, "需要通知权限以显示屏幕捕获前台服务状态。", Toast.LENGTH_LONG).show()
         }
     }
 
