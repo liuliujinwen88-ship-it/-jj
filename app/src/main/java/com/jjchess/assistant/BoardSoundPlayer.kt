@@ -66,7 +66,7 @@ class BoardSoundPlayer(context: Context) {
                 val tone = sin(2.0 * Math.PI * fundamental * time) * 0.72 +
                     sin(2.0 * Math.PI * fundamental * 2.7 * time) * 0.28
                 val value = (tone * envelope * Short.MAX_VALUE * 0.48).toInt()
-                output.writeShort(Short.reverseBytes(value.toShort()).toInt())
+                writeLittleEndianShort(output, value)
             }
         }
         val audio = pcm.toByteArray()
