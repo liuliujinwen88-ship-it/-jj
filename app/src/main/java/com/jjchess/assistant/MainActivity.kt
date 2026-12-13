@@ -49,6 +49,7 @@ class MainActivity : Activity() {
     private lateinit var moveTimeInput: EditText
     private lateinit var searchDepthInput: EditText
     private lateinit var engineStatusText: TextView
+    private lateinit var autoStartEngineSwitch: Switch
     private lateinit var cloudEndpointInput: EditText
     private lateinit var cloudCatalogInput: EditText
     private lateinit var cloudTokenInput: EditText
@@ -93,6 +94,9 @@ class MainActivity : Activity() {
         position.setInitialPosition()
         setContentView(buildContent())
         refreshFen()
+        if (getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(ENGINE_AUTOSTART_KEY, false)) {
+            initializeEngine()
+        }
         ScreenCaptureService.frameListener = { bitmap ->
             if (!recognitionRunning.compareAndSet(false, true)) {
                 bitmap.recycle()
@@ -149,6 +153,8 @@ class MainActivity : Activity() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             if (playMoveSound) playRecognizedMoveSound(result.position)
+            val nextSide = if (playMoveSound) position.inferNextSideToMove(result.position) else null
+            result.position.setRedToMove(nextSide ?: position.redToMove)
             position.copyFrom(result.position)
             boardRect = result.boardRect
             frameWidth = bitmap.width
@@ -248,6 +254,7 @@ class MainActivity : Activity() {
         content.addView(label("走棋模式会校验轮到方、棋子走法和将帅安全；关闭走棋模式可摆棋校正。", 13f, false))
         content.addView(buildPiecePalette())
         content.addView(buildTurnControls())
+        content.addView(label("实时识别会根据单步棋变化推断行棋方；首次识别或局面大幅变化时，请手动选择红方走/黑方走。", 12f, false))
         content.addView(label("当前 FEN", 15f, true))
         fenText = label("", 13f, false).apply {
             setTextIsSelectable(true)
@@ -331,6 +338,17 @@ class MainActivity : Activity() {
         content.addView(button("启动 Pikafish 引擎").apply {
             setOnClickListener { initializeEngine() }
         }, matchWrap())
+        autoStartEngineSwitch = Switch(this).apply {
+            text = "记住引擎状态，下次打开自动启动"
+            isChecked = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(ENGINE_AUTOSTART_KEY, false)
+            setOnCheckedChangeListener { _, checked ->
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(ENGINE_AUTOSTART_KEY, checked)
+                    .apply()
+            }
+        }
+        content.addView(autoStartEngineSwitch, matchWrap())
         engineStatusText = label("引擎状态：尚未启动", 13f, false).apply {
             tag = ENGINE_STATUS_TAG
         }
@@ -360,7 +378,7 @@ class MainActivity : Activity() {
             }
         }
         content.addView(autoSwitch, matchWrap())
-        content.addView(label("无障碍服务仅用于：在自动落子明确开启后，由引擎着法生成一次点击手势。关闭后绝不触控。", 12f, false))
+        content.addView(label("自动落子开关状态保存在本机（默认关闭）。无障碍服务仅在开关开启时执行引擎着法；若 Android 系统停用该服务，需到系统设置重新授权。", 12f, false))
         return scroll
     }
 
@@ -388,10 +406,18 @@ class MainActivity : Activity() {
     private fun buildTurnControls(): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(button("红方走").apply {
-            setOnClickListener { position.setRedToMove(true); refreshFen() }
+            setOnClickListener {
+                position.setRedToMove(true)
+                refreshFen()
+                OverlayService.updatePosition(position.toFen())
+            }
         }, LinearLayout.LayoutParams(0, dp(48), 1f))
         row.addView(button("黑方走").apply {
-            setOnClickListener { position.setRedToMove(false); refreshFen() }
+            setOnClickListener {
+                position.setRedToMove(false)
+                refreshFen()
+                OverlayService.updatePosition(position.toFen())
+            }
         }, LinearLayout.LayoutParams(0, dp(48), 1f))
         return row
     }
@@ -644,7 +670,11 @@ class MainActivity : Activity() {
                 }
                 pikafish = engineInstance
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     engineStatusText.text = "引擎状态：Pikafish 和 NNUE 已就绪"
+                    if (!getSharedPreferences(PREFS, MODE_PRIVATE).contains(ENGINE_AUTOSTART_KEY)) {
+                        autoStartEngineSwitch.isChecked = true
+                    }
                     OverlayService.updateEngineConnection(true)
                     Toast.makeText(this, "Pikafish 和 NNUE 已启动", Toast.LENGTH_LONG).show()
                 }
@@ -894,6 +924,7 @@ class MainActivity : Activity() {
     companion object {
         private const val PREFS = "jj_assistant"
         private const val SOUND_ENABLED_KEY = "sound_enabled"
+        private const val ENGINE_AUTOSTART_KEY = "engine_autostart"
         private const val CLOUD_ENDPOINT_KEY = "cloud_endpoint"
         private const val CLOUD_CATALOG_KEY = "cloud_catalog"
         private const val CLOUD_TOKEN_KEY = "cloud_token"

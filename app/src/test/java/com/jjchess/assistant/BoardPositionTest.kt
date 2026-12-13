@@ -1,6 +1,7 @@
 package com.jjchess.assistant
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -39,6 +40,31 @@ class BoardPositionTest {
 
         assertEquals(MoveResult.MOVED, position.movePiece(6, 0, 5, 0))
         assertEquals("rnbakabnr/9/1c5c1/p1p1p1p1p/9/P8/2P1P1P1P/1C5C1/9/RNBAKABNR b - - 0 1", position.toFen())
+    }
+
+    @Test
+    fun recognizedSingleMoveInfersNextSideToMove() {
+        val previous = BoardPosition().apply { setInitialPosition() }
+        val next = BoardPosition().apply {
+            copyFrom(previous)
+            assertEquals(MoveResult.MOVED, movePiece(6, 0, 5, 0))
+        }
+
+        assertEquals(false, previous.inferNextSideToMove(next))
+
+        val afterBlackMove = BoardPosition().apply {
+            copyFrom(next)
+            assertEquals(MoveResult.MOVED, movePiece(3, 0, 4, 0))
+        }
+        assertEquals(true, next.inferNextSideToMove(afterBlackMove))
+    }
+
+    @Test
+    fun unchangedRecognitionDoesNotChangeSideToMove() {
+        val previous = BoardPosition().apply { setInitialPosition() }
+        val next = BoardPosition().apply { copyFrom(previous) }
+
+        assertNull(previous.inferNextSideToMove(next))
     }
 
     @Test

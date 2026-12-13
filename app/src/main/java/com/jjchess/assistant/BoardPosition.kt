@@ -54,6 +54,38 @@ class BoardPosition {
         redToMove = red
     }
 
+    fun inferNextSideToMove(next: BoardPosition): Boolean? {
+        var movingPiece = EMPTY
+        var destinationRank = -1
+        var destinationFile = -1
+        var removedSquares = 0
+        var addedSquares = 0
+        for (rank in 0 until RANKS) {
+            for (file in 0 until FILES) {
+                val before = pieceAt(rank, file)
+                val after = next.pieceAt(rank, file)
+                if (before == after) continue
+                when {
+                    before != EMPTY && after == EMPTY -> {
+                        movingPiece = before
+                        removedSquares++
+                    }
+                    after != EMPTY -> {
+                        destinationRank = rank
+                        destinationFile = file
+                        addedSquares++
+                    }
+                    else -> return null
+                }
+            }
+        }
+        if (removedSquares != 1 || addedSquares != 1 ||
+            next.pieceAt(destinationRank, destinationFile) != movingPiece ||
+            isRed(movingPiece) != redToMove
+        ) return null
+        return !redToMove
+    }
+
     fun movePiece(fromRank: Int, fromFile: Int, toRank: Int, toFile: Int): MoveResult {
         if (fromRank !in 0 until RANKS || fromFile !in 0 until FILES ||
             toRank !in 0 until RANKS || toFile !in 0 until FILES ||
