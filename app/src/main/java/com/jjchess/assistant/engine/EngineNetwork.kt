@@ -13,9 +13,12 @@ object EngineNetwork {
     fun networkFile(context: Context): File =
         File(context.filesDir, NETWORK_NAME)
 
+    fun isValid(file: File): Boolean =
+        file.isFile && file.length() == NETWORK_SIZE && sha256(file) == NETWORK_SHA256
+
     fun ensureNetwork(context: Context): File {
         val file = networkFile(context)
-        if (file.length() == NETWORK_SIZE && sha256(file) == NETWORK_SHA256) return file
+        if (isValid(file)) return file
         file.delete()
         val temporary = File(context.filesDir, "$NETWORK_NAME.part")
         temporary.delete()
@@ -29,7 +32,7 @@ object EngineNetwork {
         }
         if (temporary.length() != NETWORK_SIZE || sha256(temporary) != NETWORK_SHA256) {
             temporary.delete()
-            throw IllegalStateException("Downloaded Pikafish NNUE file failed size or SHA-256 verification")
+            throw IllegalStateException("Bundled Pikafish NNUE file failed size or SHA-256 verification")
         }
         if (!temporary.renameTo(file)) {
             temporary.delete()

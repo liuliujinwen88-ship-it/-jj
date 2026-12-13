@@ -160,6 +160,10 @@ class OverlayService : Service() {
         refreshCandidateView()
     }
 
+    fun updatePosition(fen: String) {
+        updatePanel(fen)
+    }
+
     fun updateAnalysis(status: String, candidateLines: List<String>) {
         statusText = status
         candidates = candidateLines
@@ -208,9 +212,10 @@ class OverlayService : Service() {
 
     companion object {
         const val EXTRA_FEN = "fen"
+        const val ACTION_STOP = "com.jjchess.assistant.STOP_OVERLAY"
         @Volatile private var instance: OverlayService? = null
+        fun updatePosition(fen: String) = instance?.updatePosition(fen)
         fun update(status: String, lines: List<String>) = instance?.updateAnalysis(status, lines)
-        private const val ACTION_STOP = "com.jjchess.assistant.STOP_OVERLAY"
         private const val CHANNEL_ID = "chess_overlay"
         private const val NOTIFICATION_ID = 17
         private const val FEN_TAG = "fen_text"

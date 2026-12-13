@@ -64,8 +64,16 @@ class MainActivity : Activity() {
     private val libraryExecutor = Executors.newSingleThreadExecutor()
     private val recognitionRunning = AtomicBoolean(false)
     private val engineInitializing = AtomicBoolean(false)
-    private val engineThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+    private val networkPreparing = AtomicBoolean(false)
+    private val analysisRunning = AtomicBoolean(false)
+    private val engineThreads = 1
     private val candidateLines = mutableMapOf<Int, String>()
+    @Volatile private var pendingAnalysisFen: String? = null
+    private var liveAnalysisEnabled = false
+    private var pendingLiveStart = false
+    private var lastRecognitionFen: String? = null
+    private var stableRecognitionCount = 0
+    private var lastAnalyzedFen: String? = null
     private lateinit var gameLibrary: GameLibrary
     private val cloudGameClient = CloudGameClient()
 
@@ -110,11 +118,29 @@ class MainActivity : Activity() {
         ScreenCaptureService.frameListener = null
         recognitionExecutor.shutdownNow()
         libraryExecutor.shutdownNow()
-        executor.shutdownNow()
         soundPlayer.release()
         gameLibrary.close()
-        pikafish?.shutdown()
+        pikafish?.stop()
+        val engine = pikafish
+        if (!executor.isShutdown) {
+            executor.execute {
+                engine?.shutdown()
+                if (pikafish === engine) pikafish = null
+            }
+        }
+        executor.shutdown()
         super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingLiveStart && Settings.canDrawOverlays(this)) {
+            pendingLiveStart = false
+            requestScreenCapture()
+        } else if (pendingLiveStart) {
+            pendingLiveStart = false
+            Toast.makeText(this, "未获得悬浮窗权限，实时分析未启动。", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun applyRecognition(bitmap: android.graphics.Bitmap, playMoveSound: Boolean = false) {
@@ -128,7 +154,29 @@ class MainActivity : Activity() {
             frameHeight = bitmap.height
             board.invalidate()
             refreshFen()
-            fenText.text = "${position.toFen()}\n检测到棋子：${result.detectedPieces} 枚"
+            val fen = position.toFen()
+            fenText.text = "$fen\n检测到棋子：${result.detectedPieces} 枚"
+            OverlayService.updatePosition(fen)
+            if (playMoveSound && liveAnalysisEnabled) {
+                if (fen == lastRecognitionFen) {
+                    stableRecognitionCount++
+                } else {
+                    lastRecognitionFen = fen
+                    stableRecognitionCount = 1
+                }
+                if (stableRecognitionCount >= 2 && fen != lastAnalyzedFen && pikafish != null) {
+                    lastAnalyzedFen = fen
+                    val moveTime = readMoveTime()
+                    val depth = readSearchDepth()
+                    if (moveTime != null && depth != null) {
+                        submitAnalysis(fen, moveTime, depth)
+                    } else {
+                        OverlayService.update("识别到新局面 · 请检查思考时间和搜索深度", emptyList())
+                    }
+                } else if (pikafish == null) {
+                    OverlayService.update("棋盘已识别 · 请先启动 Pikafish 引擎", emptyList())
+                }
+            }
         }
     }
 
@@ -147,12 +195,22 @@ class MainActivity : Activity() {
         screenshotButton.setOnClickListener { chooseScreenshot() }
         content.addView(screenshotButton, matchWrap())
         content.addView(label("截图可本地预览；实时识别为几何与棋子颜色/字形启发式，可在棋盘上手动校正。", 13f, false))
-        content.addView(button("开始实时屏幕截图").apply {
-            setOnClickListener { requestScreenCapture() }
-        }, matchWrap())
-        content.addView(button("停止实时截屏").apply {
+        content.addView(button("启动实时截图与分析悬浮窗").apply {
             setOnClickListener {
+                if (ScreenCaptureService.isCapturing) {
+                    Toast.makeText(this@MainActivity, "实时截图与悬浮窗已经运行。", Toast.LENGTH_SHORT).show()
+                } else {
+                    startLiveAnalysis()
+                }
+            }
+        }, matchWrap())
+        content.addView(button("停止实时截图与悬浮窗").apply {
+            setOnClickListener {
+                liveAnalysisEnabled = false
+                lastAnalyzedFen = null
+                pendingAnalysisFen = null
                 startService(Intent(this@MainActivity, ScreenCaptureService::class.java).setAction(ScreenCaptureService.ACTION_STOP))
+                startService(Intent(this@MainActivity, OverlayService::class.java).setAction(OverlayService.ACTION_STOP))
             }
         }, matchWrap())
         screenshotPreview = ImageView(this).apply {
@@ -164,7 +222,10 @@ class MainActivity : Activity() {
 
         board = BoardView(this, position).apply {
             selectedPiece = this@MainActivity.selectedPiece
-            onPositionChanged = ::refreshFen
+            onPositionChanged = {
+                refreshFen()
+                OverlayService.updatePosition(position.toFen())
+            }
             onSquareEdited = soundPlayer::play
             onIllegalMove = {
                 Toast.makeText(this@MainActivity, "此着不合法，请重新选择棋子或落点。", Toast.LENGTH_SHORT).show()
@@ -248,7 +309,7 @@ class MainActivity : Activity() {
         content.addView(label("手动编辑棋盘时，放置/覆盖棋子会播放对应音效；实时识别到一次棋子移动时也会播放，识别截图本身不上传。音效为本机合成，不包含或复制第三方音频。", 12f, false))
 
         content.addView(label("实时分析", 18f, true))
-        content.addView(label("Pikafish MultiPV=3；线程按设备核心自适应（最多 8），Hash 64 MB。", 14f, false))
+        content.addView(label("Pikafish MultiPV=3；移动设备采用 1 线程、16 MB Hash，降低内存压力。", 14f, false))
         val searchOptions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         moveTimeInput = EditText(this).apply {
             hint = "思考毫秒"
@@ -263,7 +324,10 @@ class MainActivity : Activity() {
         searchOptions.addView(moveTimeInput, LinearLayout.LayoutParams(0, dp(52), 1f))
         searchOptions.addView(searchDepthInput, LinearLayout.LayoutParams(0, dp(52), 1f))
         content.addView(searchOptions, matchWrap())
-        content.addView(button("下载 NNUE 并启动引擎").apply {
+        content.addView(button("准备并校验 NNUE 网络").apply {
+            setOnClickListener { prepareEngineNetwork() }
+        }, matchWrap())
+        content.addView(button("启动 Pikafish 引擎").apply {
             setOnClickListener { initializeEngine() }
         }, matchWrap())
         engineStatusText = label("引擎状态：尚未启动", 13f, false).apply {
@@ -276,10 +340,8 @@ class MainActivity : Activity() {
         content.addView(label("候选着法：尚未分析", 13f, false).apply {
             tag = CANDIDATE_TAG
         })
-        content.addView(button("显示分析悬浮窗").apply {
-            setOnClickListener { showOverlay() }
-        }, matchWrap())
-        content.addView(label("悬浮窗权限仅用于显示本应用分析面板。", 13f, false))
+        content.addView(label("NNUE 已内置于 APK；此步骤离线复制到应用私有目录并校验，不会联网或上传数据。随后单独启动引擎。", 13f, false))
+        content.addView(label("实时截图与悬浮窗使用同一启动入口；启动时会分别请求悬浮窗和屏幕捕获权限。", 13f, false))
         val prefs = getSharedPreferences(JjAccessibilityService.PREFS, Context.MODE_PRIVATE)
         val autoSwitch = Switch(this).apply {
             text = "自动落子（默认关闭）"
@@ -486,6 +548,18 @@ class MainActivity : Activity() {
         startActivityForResult(intent, REQUEST_SCREENSHOT)
     }
 
+    private fun startLiveAnalysis() {
+        if (!Settings.canDrawOverlays(this)) {
+            pendingLiveStart = true
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            )
+            Toast.makeText(this, "请允许悬浮窗权限，返回后继续开启屏幕捕获。", Toast.LENGTH_LONG).show()
+            return
+        }
+        requestScreenCapture()
+    }
+
     private fun requestScreenCapture() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -496,45 +570,96 @@ class MainActivity : Activity() {
         startActivityForResult(projectionManager.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
     }
 
+    private fun prepareEngineNetwork() {
+        if (!networkPreparing.compareAndSet(false, true)) {
+            Toast.makeText(this, "NNUE 网络准备正在进行。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        engineStatusText.text = "引擎状态：正在准备 NNUE 网络…"
+        executor.execute {
+            try {
+                EngineNetwork.ensureNetwork(this)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        engineStatusText.text = "引擎状态：NNUE 网络已校验，可启动引擎"
+                        Toast.makeText(this, "NNUE 网络已准备完成。", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        engineStatusText.text = "引擎状态：NNUE 网络准备失败"
+                        Toast.makeText(this, "NNUE 网络准备失败：${error.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } finally {
+                networkPreparing.set(false)
+            }
+        }
+    }
+
     private fun initializeEngine() {
+        if (pikafish != null) {
+            Toast.makeText(this, "Pikafish 引擎已经启动。", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (!engineInitializing.compareAndSet(false, true)) {
             Toast.makeText(this, "引擎初始化正在进行。", Toast.LENGTH_SHORT).show()
             return
         }
-        engineStatusText.text = "引擎状态：正在初始化 NNUE…"
-        Toast.makeText(this, "正在准备 Pikafish NNUE 网络，可能需要数分钟。", Toast.LENGTH_LONG).show()
+        val network = EngineNetwork.networkFile(this)
+        engineStatusText.text = "引擎状态：正在启动 Pikafish…"
         executor.execute {
+            var engine: PikafishNative? = null
             try {
-                val network = EngineNetwork.ensureNetwork(this)
-                val engine = PikafishNative { line ->
-                    runOnUiThread { handleEngineLine(line) }
-                }
-                val ready = engine.initialize(network.absolutePath)
-                if (!ready) {
-                    engine.shutdown()
+                if (!EngineNetwork.isValid(network)) {
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
-                            engineStatusText.text = "引擎状态：初始化失败"
-                            Toast.makeText(this, "Pikafish 初始化失败。", Toast.LENGTH_LONG).show()
+                            engineStatusText.text = "引擎状态：请先准备 NNUE 网络"
+                            Toast.makeText(this, "请先点击“准备并校验 NNUE 网络”，完成后再启动引擎。", Toast.LENGTH_LONG).show()
                         }
                     }
                     return@execute
                 }
-                engine.setOptions(threads = engineThreads)
-                if (isFinishing || isDestroyed) {
-                    engine.shutdown()
+                val engineInstance = PikafishNative { line ->
+                    runOnUiThread { handleEngineLine(line) }
+                }
+                engine = engineInstance
+                val ready = engineInstance.initialize(network.absolutePath)
+                if (!ready) {
+                    engineInstance.shutdown()
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            engineStatusText.text = "引擎状态：启动失败"
+                            Toast.makeText(this, "Pikafish 启动失败，请重新准备 NNUE 网络后重试。", Toast.LENGTH_LONG).show()
+                        }
+                    }
                     return@execute
                 }
-                pikafish = engine
+                engineInstance.setOptions(threads = engineThreads, hashMb = ENGINE_HASH_MB)
+                if (isFinishing || isDestroyed) {
+                    engineInstance.shutdown()
+                    return@execute
+                }
+                pikafish = engineInstance
                 runOnUiThread {
                     engineStatusText.text = "引擎状态：Pikafish 和 NNUE 已就绪"
                     Toast.makeText(this, "Pikafish 和 NNUE 已启动", Toast.LENGTH_LONG).show()
                 }
             } catch (error: Exception) {
+                engine?.shutdown()
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
-                        engineStatusText.text = "引擎状态：初始化失败"
-                        Toast.makeText(this, "Pikafish 初始化失败：${error.message}", Toast.LENGTH_LONG).show()
+                        engineStatusText.text = "引擎状态：启动失败"
+                        Toast.makeText(this, "Pikafish 启动失败：${error.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (error: LinkageError) {
+                engine?.shutdown()
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        engineStatusText.text = "引擎状态：原生库加载失败"
+                        Toast.makeText(this, "Pikafish 原生库加载失败：${error.message}", Toast.LENGTH_LONG).show()
                     }
                 }
             } finally {
@@ -544,34 +669,98 @@ class MainActivity : Activity() {
     }
 
     private fun startAnalysis() {
-        val engine = pikafish
-        if (engine == null) {
-            Toast.makeText(this, "请先下载 NNUE 并启动引擎。", Toast.LENGTH_SHORT).show()
+        if (pikafish == null) {
+            Toast.makeText(this, "请先准备 NNUE 网络，再单独启动 Pikafish 引擎。", Toast.LENGTH_SHORT).show()
             return
         }
-        val moveTime = moveTimeInput.text.toString().toIntOrNull()?.takeIf { it in 1..600_000 }
-        val depth = searchDepthInput.text.toString().toIntOrNull()?.takeIf { it in 1..100 }
+        val moveTime = readMoveTime()
+        val depth = readSearchDepth()
         if (moveTime == null || depth == null) {
             Toast.makeText(this, "思考时间需为 1–600000 毫秒，深度需为 1–100。", Toast.LENGTH_LONG).show()
             return
         }
-        candidateLines.clear()
-        val positionError = engine.setPosition(position.toFen())
-        if (positionError != null) {
-            engineStatusText.text = "引擎状态：当前局面不受支持"
-            Toast.makeText(this, "引擎无法分析当前局面：$positionError", Toast.LENGTH_LONG).show()
+        submitAnalysis(position.toFen(), moveTime, depth)
+    }
+
+    private fun readMoveTime(): Int? =
+        moveTimeInput.text.toString().toIntOrNull()?.takeIf { it in 1..600_000 }
+
+    private fun readSearchDepth(): Int? =
+        searchDepthInput.text.toString().toIntOrNull()?.takeIf { it in 1..100 }
+
+    private fun submitAnalysis(fen: String, moveTime: Int, depth: Int) {
+        val engine = pikafish ?: return
+        if (!analysisRunning.compareAndSet(false, true)) {
+            pendingAnalysisFen = fen
             return
         }
-        engine.setOptions(threads = engineThreads)
-        engine.startSearch(moveTime, depth)
-        engineStatusText.text = "引擎状态：正在分析"
-        Toast.makeText(this, "开始 MultiPV=3 分析", Toast.LENGTH_SHORT).show()
+        candidateLines.clear()
+        window.decorView.findViewWithTag<TextView>(CANDIDATE_TAG)?.text = "候选着法：尚未分析"
+        engineStatusText.text = "引擎状态：正在准备局面…"
+        executor.execute {
+            try {
+                val positionError = engine.setPosition(fen)
+                if (positionError != null) {
+                    analysisRunning.set(false)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            engineStatusText.text = "引擎状态：当前局面不受支持"
+                            Toast.makeText(this, "引擎无法分析当前局面：$positionError", Toast.LENGTH_LONG).show()
+                            startPendingAnalysis()
+                        }
+                    }
+                    return@execute
+                }
+                engine.setOptions(threads = engineThreads, hashMb = ENGINE_HASH_MB)
+                engine.startSearch(moveTime, depth)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        engineStatusText.text = "引擎状态：正在分析"
+                        OverlayService.update("正在分析当前局面 · MultiPV=3", emptyList())
+                    }
+                }
+            } catch (error: Exception) {
+                analysisRunning.set(false)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        engineStatusText.text = "引擎状态：分析失败"
+                        Toast.makeText(this, "Pikafish 分析失败：${error.message}", Toast.LENGTH_LONG).show()
+                        startPendingAnalysis()
+                    }
+                }
+            } catch (error: LinkageError) {
+                analysisRunning.set(false)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        engineStatusText.text = "引擎状态：原生分析模块不可用"
+                        Toast.makeText(this, "Pikafish 原生分析模块不可用：${error.message}", Toast.LENGTH_LONG).show()
+                        startPendingAnalysis()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startPendingAnalysis() {
+        val fen = pendingAnalysisFen ?: return
+        pendingAnalysisFen = null
+        val moveTime = readMoveTime() ?: return
+        val depth = readSearchDepth() ?: return
+        submitAnalysis(fen, moveTime, depth)
     }
 
     private fun handleEngineLine(line: String) {
         if (isFinishing || isDestroyed) return
+        if (line.startsWith("info string error:")) {
+            analysisRunning.set(false)
+            engineStatusText.text = "引擎状态：分析失败"
+            Toast.makeText(this, line.removePrefix("info string error:").trim(), Toast.LENGTH_LONG).show()
+            startPendingAnalysis()
+            return
+        }
         val bestMove = EngineLineParser.parseBestmove(line)
         if (bestMove != null) {
+            analysisRunning.set(false)
             engineStatusText.text = "引擎状态：分析完成（最佳着法 $bestMove）"
             val rect = boardRect
             if (ScreenCaptureService.isCapturing && rect != null && frameWidth > 0 && frameHeight > 0) {
@@ -581,6 +770,7 @@ class MainActivity : Activity() {
                 "分析完成 · 最佳着法 $bestMove · 自动落子由开关控制",
                 candidateLines.toSortedMap().values.toList()
             )
+            startPendingAnalysis()
             return
         }
         val candidate = EngineLineParser.parse(line) ?: return
@@ -600,13 +790,26 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_MEDIA_PROJECTION && resultCode == RESULT_OK && data != null) {
+            liveAnalysisEnabled = true
+            lastRecognitionFen = null
+            stableRecognitionCount = 0
+            lastAnalyzedFen = null
+            startService(
+                Intent(this, OverlayService::class.java)
+                    .putExtra(OverlayService.EXTRA_FEN, position.toFen())
+            )
             startForegroundService(
                 Intent(this, ScreenCaptureService::class.java).apply {
                     putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
                     putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
                 }
             )
-            Toast.makeText(this, "实时截图已开始，每秒最多分析一次。", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "实时截图与分析悬浮窗已启动。", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (requestCode == REQUEST_MEDIA_PROJECTION) {
+            liveAnalysisEnabled = false
+            Toast.makeText(this, "未授权屏幕捕获，实时分析未启动。", Toast.LENGTH_LONG).show()
             return
         }
         if (requestCode == REQUEST_SCREENSHOT && resultCode == RESULT_OK) {
@@ -641,15 +844,6 @@ class MainActivity : Activity() {
         } else {
             Toast.makeText(this, "需要通知权限以显示屏幕捕获前台服务状态。", Toast.LENGTH_LONG).show()
         }
-    }
-
-    private fun showOverlay() {
-        if (!Settings.canDrawOverlays(this)) {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            Toast.makeText(this, "请允许“JJ 象棋助手”显示在其他应用上层。", Toast.LENGTH_LONG).show()
-            return
-        }
-        startService(Intent(this, OverlayService::class.java).putExtra(OverlayService.EXTRA_FEN, position.toFen()))
     }
 
     private fun refreshFen() {
@@ -703,6 +897,7 @@ class MainActivity : Activity() {
         private const val REQUEST_SCREENSHOT = 41
         private const val REQUEST_MEDIA_PROJECTION = 42
         private const val REQUEST_NOTIFICATION = 43
+        private const val ENGINE_HASH_MB = 16
         private const val CANDIDATE_TAG = "candidate_lines"
         private const val ENGINE_STATUS_TAG = "engine_status"
     }

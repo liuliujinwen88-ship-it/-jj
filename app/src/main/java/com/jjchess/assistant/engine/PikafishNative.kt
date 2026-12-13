@@ -17,8 +17,8 @@ class PikafishNative(private val callback: EngineCallback) {
     fun setPosition(fen: String): String? = nativeSetPosition(fen)
     fun setOptions(
         multiPv: Int = 3,
-        threads: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 8),
-        hashMb: Int = 64,
+        threads: Int = 1,
+        hashMb: Int = 16,
         showWdl: Boolean = false
     ) =
         nativeSetOptions(multiPv, threads, hashMb, showWdl)
