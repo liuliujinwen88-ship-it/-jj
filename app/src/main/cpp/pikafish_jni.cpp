@@ -63,13 +63,13 @@ Java_com_jjchess_assistant_engine_PikafishNative_nativeInitialize(
 
     g_engine->set_on_update_full([](const Stockfish::Engine::InfoFull& info) {
         std::ostringstream out;
-        out << "info depth=" << info.depth
-            << " seldepth=" << info.selDepth
-            << " multipv=" << info.multiPV
-            << " score=" << Stockfish::UCIEngine::format_score(info.score)
-            << " nodes=" << info.nodes
-            << " nps=" << info.nps
-            << " pv=" << info.pv;
+        out << "info depth " << info.depth
+            << " seldepth " << info.selDepth
+            << " multipv " << info.multiPV
+            << " score " << Stockfish::UCIEngine::format_score(info.score)
+            << " nodes " << info.nodes
+            << " nps " << info.nps
+            << " pv " << info.pv;
         attachCallback(out.str().c_str());
     });
     g_engine->set_on_bestmove([](std::string_view best, std::string_view) {

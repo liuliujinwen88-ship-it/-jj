@@ -16,6 +16,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Build
 import android.util.DisplayMetrics
 import android.view.WindowManager
 
@@ -36,7 +37,12 @@ class ScreenCaptureService : Service() {
         }
         startForeground(NOTIFICATION_ID, buildNotification())
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
-        val data = intent?.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
+        val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
         if (data == null) {
             stopSelf()
             return START_NOT_STICKY
@@ -45,7 +51,7 @@ class ScreenCaptureService : Service() {
         projection = manager.getMediaProjection(resultCode, data)
         projection?.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
-                stopCapture()
+                stopCapture(stopProjection = false)
                 stopSelf()
             }
         }, null)
@@ -61,6 +67,7 @@ class ScreenCaptureService : Service() {
     private fun startCapture() {
         if (running) return
         running = true
+        isCapturing = true
         captureThread = HandlerThread("jj-screen-capture").also { it.start() }
         captureHandler = Handler(captureThread!!.looper)
         val metrics = DisplayMetrics()
@@ -102,14 +109,16 @@ class ScreenCaptureService : Service() {
             bitmap.copyPixelsFromBuffer(buffer)
             val cropped = if (rowPadding == 0) bitmap else Bitmap.createBitmap(bitmap, 0, 0, width, height)
             if (bitmap !== cropped) bitmap.recycle()
-            frameListener?.invoke(cropped)
+            val listener = frameListener
+            if (listener == null) cropped.recycle() else listener.invoke(cropped)
         } finally {
             image.close()
         }
     }
 
-    private fun stopCapture() {
+    private fun stopCapture(stopProjection: Boolean = true) {
         running = false
+        isCapturing = false
         virtualDisplay?.release()
         virtualDisplay = null
         imageReader?.close()
@@ -118,7 +127,7 @@ class ScreenCaptureService : Service() {
         captureThread?.quitSafely()
         captureThread = null
         captureHandler = null
-        projection?.stop()
+        if (stopProjection) projection?.stop()
         projection = null
     }
 
@@ -141,6 +150,9 @@ class ScreenCaptureService : Service() {
         const val EXTRA_RESULT_DATA = "result_data"
         private const val CHANNEL_ID = "jj_screen_capture"
         private const val NOTIFICATION_ID = 18
+        @Volatile
         var frameListener: ((Bitmap) -> Unit)? = null
+        @Volatile
+        var isCapturing: Boolean = false
     }
 }

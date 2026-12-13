@@ -20,6 +20,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.Switch
+import android.widget.EditText
 import android.media.projection.MediaProjectionManager
 import com.jjchess.assistant.capture.ScreenCaptureService
 import com.jjchess.assistant.recognition.BoardRecognizer
@@ -28,17 +29,27 @@ import com.jjchess.assistant.engine.EngineNetwork
 import com.jjchess.assistant.engine.PikafishNative
 import com.jjchess.assistant.automation.JjAccessibilityService
 import android.graphics.Rect
+import android.graphics.BitmapFactory
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import android.text.InputType
 
 class MainActivity : Activity() {
     private val position = BoardPosition()
     private lateinit var board: BoardView
     private lateinit var fenText: TextView
     private lateinit var screenshotPreview: ImageView
+    private lateinit var moveTimeInput: EditText
+    private lateinit var searchDepthInput: EditText
     private var selectedPiece: Char = 'P'
     private var boardRect: Rect? = null
+    private var frameWidth = 0
+    private var frameHeight = 0
     private var pikafish: PikafishNative? = null
     private val executor = Executors.newSingleThreadExecutor()
+    private val recognitionExecutor = Executors.newSingleThreadExecutor()
+    private val recognitionRunning = AtomicBoolean(false)
+    private val engineInitializing = AtomicBoolean(false)
     private val candidateLines = mutableMapOf<Int, String>()
 
     private val projectionManager by lazy {
@@ -53,15 +64,40 @@ class MainActivity : Activity() {
         setContentView(buildContent())
         refreshFen()
         ScreenCaptureService.frameListener = { bitmap ->
-            runOnUiThread {
-                val result = BoardRecognizer.recognize(bitmap)
-                position.copyFrom(result.position)
-                boardRect = result.boardRect
-                board.invalidate()
-                refreshFen()
-                fenText.text = "${position.toFen()}\n识别置信度：${(result.confidence * 100).toInt()}%"
+            if (!recognitionRunning.compareAndSet(false, true)) {
+                bitmap.recycle()
+            } else {
+                recognitionExecutor.execute {
+                    try {
+                        applyRecognition(bitmap)
+                    } finally {
+                        bitmap.recycle()
+                        recognitionRunning.set(false)
+                    }
+                }
             }
-            bitmap.recycle()
+        }
+    }
+
+    override fun onDestroy() {
+        ScreenCaptureService.frameListener = null
+        recognitionExecutor.shutdownNow()
+        executor.shutdownNow()
+        pikafish?.shutdown()
+        super.onDestroy()
+    }
+
+    private fun applyRecognition(bitmap: android.graphics.Bitmap) {
+        val result = BoardRecognizer.recognize(bitmap)
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            position.copyFrom(result.position)
+            boardRect = result.boardRect
+            frameWidth = bitmap.width
+            frameHeight = bitmap.height
+            board.invalidate()
+            refreshFen()
+            fenText.text = "${position.toFen()}\n检测到棋子：${result.detectedPieces} 枚"
         }
     }
 
@@ -120,6 +156,20 @@ class MainActivity : Activity() {
 
         content.addView(label("实时分析", 18f, true))
         content.addView(label("Pikafish MultiPV 默认 3，支持思考时间和深度。", 14f, false))
+        val searchOptions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        moveTimeInput = EditText(this).apply {
+            hint = "思考毫秒"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText("3000")
+        }
+        searchDepthInput = EditText(this).apply {
+            hint = "搜索深度"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText("18")
+        }
+        searchOptions.addView(moveTimeInput, LinearLayout.LayoutParams(0, dp(52), 1f))
+        searchOptions.addView(searchDepthInput, LinearLayout.LayoutParams(0, dp(52), 1f))
+        content.addView(searchOptions, matchWrap())
         content.addView(button("下载 NNUE 并启动引擎").apply {
             setOnClickListener { initializeEngine() }
         }, matchWrap())
@@ -205,6 +255,10 @@ class MainActivity : Activity() {
     }
 
     private fun initializeEngine() {
+        if (!engineInitializing.compareAndSet(false, true)) {
+            Toast.makeText(this, "引擎初始化正在进行。", Toast.LENGTH_SHORT).show()
+            return
+        }
         Toast.makeText(this, "正在准备 Pikafish NNUE 网络，可能需要数分钟。", Toast.LENGTH_LONG).show()
         executor.execute {
             try {
@@ -214,14 +268,20 @@ class MainActivity : Activity() {
                 }
                 val ready = engine.initialize(network.absolutePath)
                 engine.setOptions(3, 1, 16, false)
+                if (isFinishing || isDestroyed) {
+                    engine.shutdown()
+                    return@execute
+                }
                 pikafish = engine
                 runOnUiThread {
                     Toast.makeText(this, if (ready) "Pikafish 和 NNUE 已启动" else "Pikafish 初始化失败", Toast.LENGTH_LONG).show()
                 }
-            } catch (error: Throwable) {
+            } catch (error: Exception) {
                 runOnUiThread {
                     Toast.makeText(this, "NNUE 下载失败：${error.message}", Toast.LENGTH_LONG).show()
                 }
+            } finally {
+                engineInitializing.set(false)
             }
         }
     }
@@ -232,28 +292,37 @@ class MainActivity : Activity() {
             Toast.makeText(this, "请先下载 NNUE 并启动引擎。", Toast.LENGTH_SHORT).show()
             return
         }
+        val moveTime = moveTimeInput.text.toString().toIntOrNull()?.takeIf { it in 1..600_000 }
+        val depth = searchDepthInput.text.toString().toIntOrNull()?.takeIf { it in 1..100 }
+        if (moveTime == null || depth == null) {
+            Toast.makeText(this, "思考时间需为 1–600000 毫秒，深度需为 1–100。", Toast.LENGTH_LONG).show()
+            return
+        }
         candidateLines.clear()
         engine.setPosition(position.toFen())
         engine.setOptions(3, 1, 16, false)
-        engine.startSearch(3000, 18)
+        engine.startSearch(moveTime, depth)
         Toast.makeText(this, "开始 MultiPV=3 分析", Toast.LENGTH_SHORT).show()
     }
 
     private fun handleEngineLine(line: String) {
+        if (isFinishing || isDestroyed) return
         val bestMove = EngineLineParser.parseBestmove(line)
         if (bestMove != null) {
             val rect = boardRect
-            if (rect != null) JjAccessibilityService.instance?.performUciMove(bestMove, rect)
-            OverlayService.update("分析完成 · 最佳着法 $bestMove · 自动落子由开关控制", candidateLines.values.toList())
+            if (ScreenCaptureService.isCapturing && rect != null && frameWidth > 0 && frameHeight > 0) {
+                JjAccessibilityService.instance?.performUciMove(bestMove, rect, frameWidth, frameHeight)
+            }
+            OverlayService.update(
+                "分析完成 · 最佳着法 $bestMove · 自动落子由开关控制",
+                candidateLines.toSortedMap().values.toList()
+            )
             return
         }
         val candidate = EngineLineParser.parse(line) ?: return
         candidateLines[candidate.multipv] =
             "${candidate.multipv}. ${candidate.score} · 深度 ${candidate.depth} · ${candidate.pv}"
-        val sorted = candidateLines.values.sortedBy {
-            val match = Regex("""^(\d+)""").find(it)
-            match?.groupValues?.get(1)?.toIntOrNull() ?: 99
-        }
+        val sorted = candidateLines.toSortedMap().values.toList()
         window.decorView.findViewWithTag<TextView>(CANDIDATE_TAG)?.text =
             "候选着法：\n" + sorted.take(3).joinToString("\n")
         OverlayService.update(
@@ -279,7 +348,33 @@ class MainActivity : Activity() {
             val uri: Uri = data?.data ?: return
             screenshotPreview.setImageURI(uri)
             screenshotPreview.visibility = View.VISIBLE
-            Toast.makeText(this, "截图已载入本地预览；识别需手动校正。", Toast.LENGTH_LONG).show()
+            recognitionExecutor.execute {
+                val bitmap = contentResolver.openInputStream(uri)?.use { input ->
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeStream(input, null, bounds)
+                    val sample = maxOf(1, maxOf(bounds.outWidth / 1080, bounds.outHeight / 1920))
+                    contentResolver.openInputStream(uri)?.use { second ->
+                        BitmapFactory.decodeStream(second, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                    }
+                } ?: return@execute
+                try {
+                    applyRecognition(bitmap)
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+
+            @Deprecated("Use the system permission dialog result to continue screen-capture setup.")
+            override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+                super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                if (requestCode != REQUEST_NOTIFICATION) return
+                if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                    startActivityForResult(projectionManager.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
+                } else {
+                    Toast.makeText(this, "需要通知权限以显示屏幕捕获前台服务状态。", Toast.LENGTH_LONG).show()
+                }
+            }
+            Toast.makeText(this, "截图正在本地识别，结果可手动校正。", Toast.LENGTH_LONG).show()
         }
     }
 

@@ -4,8 +4,6 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
-import android.os.Handler
-import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 
 class JjAccessibilityService : AccessibilityService() {
@@ -22,7 +20,7 @@ class JjAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun performUciMove(move: String, boardRect: Rect): Boolean {
+    fun performUciMove(move: String, boardRect: Rect, frameWidth: Int, frameHeight: Int): Boolean {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         if (!prefs.getBoolean(AUTO_MOVE_KEY, false)) return false
         if (move.length < 4) return false
@@ -35,12 +33,15 @@ class JjAccessibilityService : AccessibilityService() {
         val cellWidth = boardRect.width() / 8f
         val cellHeight = boardRect.height() / 9f
         val fromX = boardRect.left + fromFile * cellWidth
-        val fromY = boardRect.top + fromRank * cellHeight
+        val fromY = boardRect.top + (9 - fromRank) * cellHeight
         val toX = boardRect.left + toFile * cellWidth
-        val toY = boardRect.top + toRank * cellHeight
+        val toY = boardRect.top + (9 - toRank) * cellHeight
+        val display = resources.displayMetrics
+        val scaleX = display.widthPixels / frameWidth.toFloat()
+        val scaleY = display.heightPixels / frameHeight.toFloat()
         val path = Path().apply {
-            moveTo(fromX, fromY)
-            lineTo(toX, toY)
+            moveTo(fromX * scaleX, fromY * scaleY)
+            lineTo(toX * scaleX, toY * scaleY)
         }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 80, 240))

@@ -20,13 +20,8 @@ object EngineLineParser {
         val depth = value("depth")?.toIntOrNull() ?: return null
         val multipv = value("multipv")?.toIntOrNull() ?: 1
         val scoreIndex = fields.indexOf("score")
-        val score = if (scoreIndex >= 0) {
-            val end = if (scoreIndex + 2 < fields.size && fields[scoreIndex + 1] in setOf("cp", "mate")) {
-                scoreIndex + 3
-            } else {
-                scoreIndex + 2
-            }
-            fields.subList(scoreIndex + 1, end.coerceAtMost(fields.size)).joinToString(" ")
+        val score = if (scoreIndex >= 0 && scoreIndex + 2 < fields.size) {
+            fields.subList(scoreIndex + 1, scoreIndex + 3).joinToString(" ")
         } else ""
         val pvIndex = fields.indexOf("pv")
         val pv = if (pvIndex >= 0) fields.drop(pvIndex + 1).joinToString(" ") else ""
