@@ -120,6 +120,7 @@ class MainActivity : Activity() {
         libraryExecutor.shutdownNow()
         soundPlayer.release()
         gameLibrary.close()
+        OverlayService.updateEngineConnection(false)
         pikafish?.stop()
         val engine = pikafish
         if (!executor.isShutdown) {
@@ -644,6 +645,7 @@ class MainActivity : Activity() {
                 pikafish = engineInstance
                 runOnUiThread {
                     engineStatusText.text = "引擎状态：Pikafish 和 NNUE 已就绪"
+                    OverlayService.updateEngineConnection(true)
                     Toast.makeText(this, "Pikafish 和 NNUE 已启动", Toast.LENGTH_LONG).show()
                 }
             } catch (error: Exception) {
@@ -754,7 +756,9 @@ class MainActivity : Activity() {
         if (line.startsWith("info string error:")) {
             analysisRunning.set(false)
             engineStatusText.text = "引擎状态：分析失败"
-            Toast.makeText(this, line.removePrefix("info string error:").trim(), Toast.LENGTH_LONG).show()
+            val error = line.removePrefix("info string error:").trim()
+            OverlayService.update("分析失败 · $error", emptyList())
+            Toast.makeText(this, error, Toast.LENGTH_LONG).show()
             startPendingAnalysis()
             return
         }
@@ -797,6 +801,7 @@ class MainActivity : Activity() {
             startService(
                 Intent(this, OverlayService::class.java)
                     .putExtra(OverlayService.EXTRA_FEN, position.toFen())
+                    .putExtra(OverlayService.EXTRA_ENGINE_CONNECTED, pikafish != null)
             )
             startForegroundService(
                 Intent(this, ScreenCaptureService::class.java).apply {

@@ -25,7 +25,8 @@ class OverlayService : Service() {
     private lateinit var layoutParams: WindowManager.LayoutParams
     private var candidates = listOf<String>()
     private var fen = ""
-    private var statusText = "引擎未连接 · 自动落子关闭"
+    private var engineConnected = false
+    private var statusText = "等待分析"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -40,8 +41,10 @@ class OverlayService : Service() {
             return START_NOT_STICKY
         }
         startForeground(NOTIFICATION_ID, buildNotification())
+        engineConnected = intent?.getBooleanExtra(EXTRA_ENGINE_CONNECTED, engineConnected) ?: engineConnected
         val fen = intent?.getStringExtra(EXTRA_FEN).orEmpty()
         if (panel == null) createPanel(fen) else updatePanel(fen)
+        refreshStatusView()
         return START_NOT_STICKY
     }
 
@@ -87,7 +90,6 @@ class OverlayService : Service() {
                 maxLines = 4
             })
             addView(TextView(this@OverlayService).apply {
-                text = "引擎未连接 · 自动落子关闭"
                 tag = STATUS_TAG
                 setTextColor(0xffffd180.toInt())
                 textSize = 12f
@@ -167,9 +169,22 @@ class OverlayService : Service() {
     fun updateAnalysis(status: String, candidateLines: List<String>) {
         statusText = status
         candidates = candidateLines
-        val statusView = panel?.findViewWithTag<TextView>(STATUS_TAG)
-        statusView?.text = status
+        refreshStatusView()
         refreshCandidateView()
+    }
+
+    fun updateEngineConnection(connected: Boolean) {
+        engineConnected = connected
+        refreshStatusView()
+    }
+
+    private fun refreshStatusView() {
+        val statusView = panel?.findViewWithTag<TextView>(STATUS_TAG) ?: return
+        statusView.text = if (engineConnected) {
+            "引擎已连接 · $statusText"
+        } else {
+            "引擎未连接 · 自动落子关闭"
+        }
     }
 
     private fun refreshCandidateView() {
@@ -212,9 +227,11 @@ class OverlayService : Service() {
 
     companion object {
         const val EXTRA_FEN = "fen"
+        const val EXTRA_ENGINE_CONNECTED = "engine_connected"
         const val ACTION_STOP = "com.jjchess.assistant.STOP_OVERLAY"
         @Volatile private var instance: OverlayService? = null
         fun updatePosition(fen: String) = instance?.updatePosition(fen)
+        fun updateEngineConnection(connected: Boolean) = instance?.updateEngineConnection(connected)
         fun update(status: String, lines: List<String>) = instance?.updateAnalysis(status, lines)
         private const val CHANNEL_ID = "chess_overlay"
         private const val NOTIFICATION_ID = 17
