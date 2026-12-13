@@ -12,6 +12,7 @@ file(GLOB PIKAFISH_SOURCES
 list(REMOVE_ITEM PIKAFISH_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/pikafish/main.cpp"
 )
+list(FILTER PIKAFISH_SOURCES EXCLUDE REGEX ".*/universal/.*")
 
 add_library(pikafish_native SHARED
     pikafish_jni.cpp
