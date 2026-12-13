@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">JJ 象棋助手</string>
+    <string name="accessibility_description">仅在用户主动开启自动落子开关时，通过屏幕手势执行引擎给出的棋着。关闭后不会执行任何触控。</string>
 </resources>

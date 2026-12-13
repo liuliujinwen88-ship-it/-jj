@@ -1,30 +1,31 @@
 # JJ 象棋助手
 
-原生 Android / Kotlin 工程，面向 Android 16（API 36），最低支持 Android 8.0（API 26）。应用不申请网络权限，导入的棋盘图片仅在本机预览。
+原生 Android / Kotlin 工程，面向 Android 16（API 36），最低支持 Android 8.0（API 26），仅构建 arm64-v8a。
 
 ## 当前功能
 
 - 可交互的 9×10 象棋棋盘，支持标准开局、放置/移除红黑棋子、选择走棋方并生成 Xiangqi FEN。
-- 使用 Android 系统文档选择器导入本地截图；目前仅显示图片，棋盘线和棋子自动识别尚未实现，可在棋盘上手动录入。
+- 使用 Android 系统文档选择器导入单张截图，或使用 MediaProjection 每约 800 ms 捕获一帧并在本地识别棋盘。
+- 内置棋盘几何定位、红黑棋子颜色检测和棋子字形模板启发式识别；识别结果可在棋盘界面手动校正。
+- 集成 Pikafish ARM64 JNI 原生库、NNUE 下载与本地存储、思考时间/深度、实时搜索进度和默认 `MultiPV=3`。
 - 经用户授权后显示一个可拖动、可收起的悬浮信息面板，展示当前 FEN 和引擎状态。
-- 自动落子没有实现；应用不会执行模拟点击，也不声明或启用 AccessibilityService。
-- 搜索引擎、NNUE 网络、MultiPV 三线分析、实时评分和分析线均未集成。界面不会伪造引擎输出。
-- 悬浮窗目前不可缩放；MediaProjection 实时截屏也未实现。
+- 可通过无障碍手势执行引擎给出的单步着法。开关默认关闭，只有用户主动开启且完成无障碍授权后才会触控。
+- 悬浮窗支持拖动、收起，以及放大/缩小宽度。
 
-此版本没有原生引擎库，因此不需要 NDK；APK 为纯 Kotlin 应用，可运行于 ARM64 Android 设备。Pikafish 的 Android ARM64 构建和 NNUE 模型集成仍未完成。
+识别复杂背景、旋转、遮挡或不同 JJ 象棋皮肤时可能失败，应使用棋盘手动校正。引擎网络由应用在用户启动引擎时下载到私有存储，不上传截图或棋局。
 
 ## Android Studio 编译
 
 1. 安装 Android Studio 和 JDK 17。
 2. 打开本仓库根目录，等待 Gradle 同步。
-3. 通过 SDK Manager 安装 Android SDK Platform 36 和 Android SDK Build-Tools 36.0.0。
+3. 通过 SDK Manager 安装 Android SDK Platform 36、Build-Tools 36.0.0 和 NDK 27.2.12479018。
 4. 选择 `app` 配置并运行，或使用下方命令生成 APK。
 
 项目附带 Gradle Wrapper；Android Studio 会按 wrapper 配置使用 Gradle 8.13。
 
 ## 命令行构建
 
-需安装 Gradle 8.13、JDK 17 和 Android SDK 36，并设置 `ANDROID_HOME`：
+需安装 Gradle 8.13、JDK 17、Android SDK 36 和 NDK 27.2.12479018，并设置 `ANDROID_HOME`：
 
 ```bash
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
@@ -35,5 +36,6 @@ Debug APK 输出在 `app/build/outputs/apk/debug/app-debug.apk`。GitHub Actions
 ## 权限说明
 
 - 悬浮窗：用户点击“显示分析悬浮窗”后，按系统设置页提示手动授权，仅用于显示本应用面板。
-- 截图：从 Android 文档选择器选取单张图片；不申请全部文件或网络访问权限。
-- 自动操作：未实现，默认关闭且无触控/无障碍服务实现。
+- 屏幕捕获：先由系统显示屏幕录制授权对话框，用户允许后才能开始截屏。
+- 截图：从 Android 文档选择器选取单张图片，或使用 MediaProjection；截图不上传。
+- 无障碍：必须由用户在系统设置中开启；应用内开关默认关闭，关闭后不执行任何手势。

@@ -23,6 +23,9 @@ class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private var panel: LinearLayout? = null
     private lateinit var layoutParams: WindowManager.LayoutParams
+    private var candidates = listOf<String>()
+    private var fen = ""
+    private var statusText = "引擎未连接 · 自动落子关闭"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -45,10 +48,13 @@ class OverlayService : Service() {
     override fun onDestroy() {
         panel?.let { windowManager.removeView(it) }
         panel = null
+        if (instance === this) instance = null
         super.onDestroy()
     }
 
     private fun createPanel(fen: String) {
+        instance = this
+        this.fen = fen
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         layoutParams = WindowManager.LayoutParams(
             (resources.displayMetrics.widthPixels * 0.78f).toInt(),
@@ -82,8 +88,31 @@ class OverlayService : Service() {
             })
             addView(TextView(this@OverlayService).apply {
                 text = "引擎未连接 · 自动落子关闭"
+                tag = STATUS_TAG
                 setTextColor(0xffffd180.toInt())
                 textSize = 12f
+            })
+            addView(TextView(this@OverlayService).apply {
+                tag = LINES_TAG
+                text = "候选着法：暂无分析结果"
+                setTextColor(Color.WHITE)
+                textSize = 12f
+                setLineSpacing(2f, 1f)
+            })
+            addView(LinearLayout(this@OverlayService).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(TextView(this@OverlayService).apply {
+                    text = "缩小"
+                    setTextColor(0xff90caf9.toInt())
+                    setPadding(0, 8, 32, 0)
+                    setOnClickListener { resizePanel(0.88f) }
+                })
+                addView(TextView(this@OverlayService).apply {
+                    text = "放大"
+                    setTextColor(0xff90caf9.toInt())
+                    setPadding(32, 8, 32, 0)
+                    setOnClickListener { resizePanel(1.12f) }
+                })
             })
             addView(TextView(this@OverlayService).apply {
                 text = "收起悬浮窗"
@@ -125,8 +154,32 @@ class OverlayService : Service() {
     }
 
     private fun updatePanel(fen: String) {
+        this.fen = fen
         val fenView = panel?.findViewWithTag<TextView>(FEN_TAG) ?: return
         fenView.text = "局面 FEN：\n${fen.ifBlank { "尚未设置" }}"
+        refreshCandidateView()
+    }
+
+    fun updateAnalysis(status: String, candidateLines: List<String>) {
+        statusText = status
+        candidates = candidateLines
+        val statusView = panel?.findViewWithTag<TextView>(STATUS_TAG)
+        statusView?.text = status
+        refreshCandidateView()
+    }
+
+    private fun refreshCandidateView() {
+        val linesView = panel?.findViewWithTag<TextView>(LINES_TAG) ?: return
+        linesView.text = if (candidates.isEmpty()) "候选着法：暂无分析结果"
+        else "候选着法：\n" + candidates.joinToString("\n")
+    }
+
+    private fun resizePanel(scale: Float) {
+        val screenWidth = resources.displayMetrics.widthPixels
+        val current = layoutParams.width
+        val target = (current * scale).toInt().coerceIn(240, screenWidth - 32)
+        layoutParams.width = target
+        panel?.let { windowManager.updateViewLayout(it, layoutParams) }
     }
 
     private fun dragPanel(view: View, event: MotionEvent): Boolean {
@@ -155,9 +208,13 @@ class OverlayService : Service() {
 
     companion object {
         const val EXTRA_FEN = "fen"
+        @Volatile private var instance: OverlayService? = null
+        fun update(status: String, lines: List<String>) = instance?.updateAnalysis(status, lines)
         private const val ACTION_STOP = "com.jjchess.assistant.STOP_OVERLAY"
         private const val CHANNEL_ID = "chess_overlay"
         private const val NOTIFICATION_ID = 17
         private const val FEN_TAG = "fen_text"
+        private const val STATUS_TAG = "overlay_status"
+        private const val LINES_TAG = "overlay_lines"
     }
 }

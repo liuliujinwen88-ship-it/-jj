@@ -1,7 +1,9 @@
 package com.jjchess.assistant
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -17,6 +19,16 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.Switch
+import android.media.projection.MediaProjectionManager
+import com.jjchess.assistant.capture.ScreenCaptureService
+import com.jjchess.assistant.recognition.BoardRecognizer
+import com.jjchess.assistant.engine.EngineLineParser
+import com.jjchess.assistant.engine.EngineNetwork
+import com.jjchess.assistant.engine.PikafishNative
+import com.jjchess.assistant.automation.JjAccessibilityService
+import android.graphics.Rect
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private val position = BoardPosition()
@@ -24,6 +36,14 @@ class MainActivity : Activity() {
     private lateinit var fenText: TextView
     private lateinit var screenshotPreview: ImageView
     private var selectedPiece: Char = 'P'
+    private var boardRect: Rect? = null
+    private var pikafish: PikafishNative? = null
+    private val executor = Executors.newSingleThreadExecutor()
+    private val candidateLines = mutableMapOf<Int, String>()
+
+    private val projectionManager by lazy {
+        getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,6 +52,17 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         setContentView(buildContent())
         refreshFen()
+        ScreenCaptureService.frameListener = { bitmap ->
+            runOnUiThread {
+                val result = BoardRecognizer.recognize(bitmap)
+                position.copyFrom(result.position)
+                boardRect = result.boardRect
+                board.invalidate()
+                refreshFen()
+                fenText.text = "${position.toFen()}\n识别置信度：${(result.confidence * 100).toInt()}%"
+            }
+            bitmap.recycle()
+        }
     }
 
     private fun buildContent(): View {
@@ -48,7 +79,15 @@ class MainActivity : Activity() {
         val screenshotButton = button("导入棋盘截图")
         screenshotButton.setOnClickListener { chooseScreenshot() }
         content.addView(screenshotButton, matchWrap())
-        content.addView(label("截图仅在本机打开；自动棋盘/棋子识别尚未实现，请在棋盘上手动校正。", 13f, false))
+        content.addView(label("截图可本地预览；实时识别为几何与棋子颜色/字形启发式，可在棋盘上手动校正。", 13f, false))
+        content.addView(button("开始实时屏幕截图").apply {
+            setOnClickListener { requestScreenCapture() }
+        }, matchWrap())
+        content.addView(button("停止实时截屏").apply {
+            setOnClickListener {
+                startService(Intent(this@MainActivity, ScreenCaptureService::class.java).setAction(ScreenCaptureService.ACTION_STOP))
+            }
+        }, matchWrap())
         screenshotPreview = ImageView(this).apply {
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -80,11 +119,38 @@ class MainActivity : Activity() {
         content.addView(fenText, matchWrap())
 
         content.addView(label("实时分析", 18f, true))
-        content.addView(label("MultiPV 默认 3；Pikafish / NNUE 引擎未集成，当前不会产生候选着法或引擎评分。", 14f, false))
+        content.addView(label("Pikafish MultiPV 默认 3，支持思考时间和深度。", 14f, false))
+        content.addView(button("下载 NNUE 并启动引擎").apply {
+            setOnClickListener { initializeEngine() }
+        }, matchWrap())
+        content.addView(button("开始分析当前局面").apply {
+            setOnClickListener { startAnalysis() }
+        }, matchWrap())
+        content.addView(label("候选着法：尚未分析", 13f, false).apply {
+            tag = CANDIDATE_TAG
+        })
         content.addView(button("显示分析悬浮窗").apply {
             setOnClickListener { showOverlay() }
         }, matchWrap())
-        content.addView(label("悬浮窗权限仅用于显示本应用分析面板。自动落子未实现且默认关闭，不会模拟触控。", 13f, false))
+        content.addView(label("悬浮窗权限仅用于显示本应用分析面板。", 13f, false))
+        val prefs = getSharedPreferences(JjAccessibilityService.PREFS, Context.MODE_PRIVATE)
+        val autoSwitch = Switch(this).apply {
+            text = "自动落子（默认关闭）"
+            isChecked = prefs.getBoolean(JjAccessibilityService.AUTO_MOVE_KEY, false)
+            setOnCheckedChangeListener { _, checked ->
+                if (checked && JjAccessibilityService.instance == null) {
+                    isChecked = false
+                    prefs.edit().putBoolean(JjAccessibilityService.AUTO_MOVE_KEY, false).apply()
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    Toast.makeText(this@MainActivity, "请开启 JJ 象棋助手无障碍服务，开启后才能执行手势。", Toast.LENGTH_LONG).show()
+                } else {
+                    prefs.edit().putBoolean(JjAccessibilityService.AUTO_MOVE_KEY, checked).apply()
+                    Toast.makeText(this@MainActivity, if (checked) "自动落子已开启" else "自动落子已关闭", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        content.addView(autoSwitch, matchWrap())
+        content.addView(label("无障碍服务仅用于：在自动落子明确开启后，由引擎着法生成一次点击手势。关闭后绝不触控。", 12f, false))
         return scroll
     }
 
@@ -128,9 +194,87 @@ class MainActivity : Activity() {
         startActivityForResult(intent, REQUEST_SCREENSHOT)
     }
 
+    private fun requestScreenCapture() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATION)
+            return
+        }
+        startActivityForResult(projectionManager.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
+    }
+
+    private fun initializeEngine() {
+        Toast.makeText(this, "正在准备 Pikafish NNUE 网络，可能需要数分钟。", Toast.LENGTH_LONG).show()
+        executor.execute {
+            try {
+                val network = EngineNetwork.ensureNetwork(this)
+                val engine = PikafishNative { line ->
+                    runOnUiThread { handleEngineLine(line) }
+                }
+                val ready = engine.initialize(network.absolutePath)
+                engine.setOptions(3, 1, 16, false)
+                pikafish = engine
+                runOnUiThread {
+                    Toast.makeText(this, if (ready) "Pikafish 和 NNUE 已启动" else "Pikafish 初始化失败", Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Throwable) {
+                runOnUiThread {
+                    Toast.makeText(this, "NNUE 下载失败：${error.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun startAnalysis() {
+        val engine = pikafish
+        if (engine == null) {
+            Toast.makeText(this, "请先下载 NNUE 并启动引擎。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        candidateLines.clear()
+        engine.setPosition(position.toFen())
+        engine.setOptions(3, 1, 16, false)
+        engine.startSearch(3000, 18)
+        Toast.makeText(this, "开始 MultiPV=3 分析", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun handleEngineLine(line: String) {
+        val bestMove = EngineLineParser.parseBestmove(line)
+        if (bestMove != null) {
+            val rect = boardRect
+            if (rect != null) JjAccessibilityService.instance?.performUciMove(bestMove, rect)
+            OverlayService.update("分析完成 · 最佳着法 $bestMove · 自动落子由开关控制", candidateLines.values.toList())
+            return
+        }
+        val candidate = EngineLineParser.parse(line) ?: return
+        candidateLines[candidate.multipv] =
+            "${candidate.multipv}. ${candidate.score} · 深度 ${candidate.depth} · ${candidate.pv}"
+        val sorted = candidateLines.values.sortedBy {
+            val match = Regex("""^(\d+)""").find(it)
+            match?.groupValues?.get(1)?.toIntOrNull() ?: 99
+        }
+        findViewWithTag<TextView>(CANDIDATE_TAG)?.text =
+            "候选着法：\n" + sorted.take(3).joinToString("\n")
+        OverlayService.update(
+            "搜索中 · 深度 ${candidate.depth} · 节点 ${candidate.nodes} · NPS ${candidate.nps}",
+            sorted.take(3)
+        )
+    }
+
     @Deprecated("Uses the platform document picker to avoid requesting broad storage access.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_MEDIA_PROJECTION && resultCode == RESULT_OK && data != null) {
+            startForegroundService(
+                Intent(this, ScreenCaptureService::class.java).apply {
+                    putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+                    putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+                }
+            )
+            Toast.makeText(this, "实时截图已开始，每秒最多分析一次。", Toast.LENGTH_LONG).show()
+            return
+        }
         if (requestCode == REQUEST_SCREENSHOT && resultCode == RESULT_OK) {
             val uri: Uri = data?.data ?: return
             screenshotPreview.setImageURI(uri)
@@ -190,5 +334,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_SCREENSHOT = 41
+        private const val REQUEST_MEDIA_PROJECTION = 42
+        private const val REQUEST_NOTIFICATION = 43
+        private const val CANDIDATE_TAG = "candidate_lines"
     }
 }

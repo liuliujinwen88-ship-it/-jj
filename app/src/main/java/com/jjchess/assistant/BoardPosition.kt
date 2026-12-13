@@ -22,6 +22,16 @@ class BoardPosition {
         for (rank in 0 until RANKS) squares[rank].fill(EMPTY)
     }
 
+    fun copyFrom(other: BoardPosition) {
+        clear()
+        for (rank in 0 until RANKS) {
+            for (file in 0 until FILES) {
+                squares[rank][file] = other.pieceAt(rank, file)
+            }
+        }
+        redToMove = other.redToMove
+    }
+
     fun setInitialPosition() {
         clear()
         val backRank = "rnbakabnr"
