@@ -51,6 +51,7 @@ class MainActivity : Activity() {
     private val recognitionExecutor = Executors.newSingleThreadExecutor()
     private val recognitionRunning = AtomicBoolean(false)
     private val engineInitializing = AtomicBoolean(false)
+    private val engineThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
     private val candidateLines = mutableMapOf<Int, String>()
 
     private val projectionManager by lazy {
@@ -161,7 +162,7 @@ class MainActivity : Activity() {
         content.addView(fenText, matchWrap())
 
         content.addView(label("实时分析", 18f, true))
-        content.addView(label("Pikafish MultiPV 默认 3，支持思考时间和深度。", 14f, false))
+        content.addView(label("Pikafish MultiPV=3；线程按设备核心自适应（最多 8），Hash 64 MB。", 14f, false))
         val searchOptions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         moveTimeInput = EditText(this).apply {
             hint = "思考毫秒"
@@ -273,7 +274,7 @@ class MainActivity : Activity() {
                     runOnUiThread { handleEngineLine(line) }
                 }
                 val ready = engine.initialize(network.absolutePath)
-                engine.setOptions(3, 1, 16, false)
+                engine.setOptions(threads = engineThreads)
                 if (isFinishing || isDestroyed) {
                     engine.shutdown()
                     return@execute
@@ -306,7 +307,7 @@ class MainActivity : Activity() {
         }
         candidateLines.clear()
         engine.setPosition(position.toFen())
-        engine.setOptions(3, 1, 16, false)
+        engine.setOptions(threads = engineThreads)
         engine.startSearch(moveTime, depth)
         Toast.makeText(this, "开始 MultiPV=3 分析", Toast.LENGTH_SHORT).show()
     }
